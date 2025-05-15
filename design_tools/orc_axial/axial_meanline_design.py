@@ -34,11 +34,11 @@ fluid = "MM" # hexamethyldisiloxane
 z = [1.0] # [-] molar fraction of the fluid
 
 # Design parameters
-n_design = 18000  # rpm
-D_mid = 0.135  # m
-alpha_stator = 13 # deg
-beta_rotor = 23.5  # deg
-h_over_D_mid = 0.04  # [-]
+n_design = 15350  # rpm
+D_mid = 0.174  # m
+alpha_stator = 9.5 # deg
+beta_rotor = 17.65  # deg
+h_over_D_mid = 0.174  # [-]
 eta_guess = 0.7  # [-]
 e = 1 # [-] partial admission factor
 
@@ -55,14 +55,26 @@ def meanline_design(D_mid, n_design, alpha_stator, h_over_D_mid, eta_guess, p_in
             raise ValueError(r.herr)
 
     #initialize state variables
-    h,s,T,p,rho,a,Z,Ma = np.zeros(5),np.zeros(5),np.zeros(5),np.zeros(5),np.zeros(5),np.zeros(5),np.zeros(5),np.zeros(5)
+    h,s,T,p,rho,a,Z,Ma,Pr,KV,Re = np.zeros(5),np.zeros(5),np.zeros(5),np.zeros(5),np.zeros(5),np.zeros(5),np.zeros(5),np.zeros(5),np.zeros(5),np.zeros(5),np.zeros(5)
+
+    #char lengths
+    L = np.zeros(4) # m
+    L[0] = 0.04715 # m
+    L[1] = 0.00292 # m
+    L[2] = 0.04715 # m
+    L[3] = 0.0125  # m
+
 
     # turbine inlet ([0])
     p[0] = p_inlet # Pa
     T[0] = T_inlet # K
-    r = RP.REFPROPdll(fluid,"PT","H;S;D;W;Z",baseSI,iMass,iFlag,p[0],T[0],z); check_err(r)
-    h[0],s[0],rho[0],a[0] = r.Output[0:4] # J/kg, J/kgK, kg/m3, m/s
+    r = RP.REFPROPdll(fluid,"PT","H;S;D;W;PRANDTL;KV",baseSI,iMass,iFlag,p[0],T[0],z); check_err(r)
+    h[0],s[0],rho[0],a[0],Pr[0],KV[0] = r.Output[0:6] # J/kg, J/kgK, kg/m3, m/s
     Ma[0] = 0 # [-], Mach number at the inlet
+
+    c0 = 10 # m/s
+
+    Re[0] = c0*L[0]/(KV[0]/10000) # [-], Reynolds number at the inlet
 
     # stator isentropic expansion ([1])
     p[1] = p_outlet # Pa
@@ -82,16 +94,16 @@ def meanline_design(D_mid, n_design, alpha_stator, h_over_D_mid, eta_guess, p_in
     #calculate isentropic expansion quasi-steady 1D, 1000 steps in pressure
     throat_trigger = False
     p_is = np.linspace(p[0],p[1],1000)
-    T_is,rho_is,h_is,a_is,c_is,Ma_is,PR_is,v_is = np.zeros(len(p_is)),np.zeros(len(p_is)),np.zeros(len(p_is)),np.zeros(len(p_is)),np.zeros(len(p_is)),np.zeros(len(p_is)),np.zeros(len(p_is)),np.zeros(len(p_is))
+    T_is,rho_is,h_is,a_is,c_is_it,Ma_is,PR_is,v_is = np.zeros(len(p_is)),np.zeros(len(p_is)),np.zeros(len(p_is)),np.zeros(len(p_is)),np.zeros(len(p_is)),np.zeros(len(p_is)),np.zeros(len(p_is)),np.zeros(len(p_is))
     T_act,rho_act,h_act,a_act,c_act,Ma_act,PR_act,s_act = np.zeros(len(p_is)),np.zeros(len(p_is)),np.zeros(len(p_is)),np.zeros(len(p_is)),np.zeros(len(p_is)),np.zeros(len(p_is)),np.zeros(len(p_is)),np.zeros(len(p_is))
     for i in range(len(p_is)):
         r = RP.REFPROPdll(fluid,"PS","T;D;H;W",baseSI,iMass,iFlag,p_is[i],s[0],z); check_err(r)
         T_is[i],rho_is[i],h_is[i],a_is[i] = r.Output[0:4] # K, kg/m3, J/kg, m/s
         if h_is[i] < h[0]:
-            c_is[i] = np.sqrt(2*(h[0]-h_is[i])) # m/s
+            c_is_it[i] = np.sqrt(2*(h[0]-h_is[i])) # m/s
         else:
-            c_is[i] = 0 # m/s
-        Ma_is[i] = c_is[i]/a_is[i] # [-]
+            c_is_it[i] = 0 # m/s
+        Ma_is[i] = c_is_it[i]/a_is[i] # [-]
         PR_is[i] = p_is[i]/p_outlet # [-]
         v_is[i] = 1/rho_is[i] # m3/kg
         #print(f"Ma_is: {Ma_is[i]}")
@@ -111,20 +123,28 @@ def meanline_design(D_mid, n_design, alpha_stator, h_over_D_mid, eta_guess, p_in
             c_act[i] = 0 # m/s
         Ma_act[i] = c_act[i]/a_act[i] # [-]
         PR_act[i] = p_is[i]/p_outlet # [-]
+    
+    #get throat prandtl number
+    r = RP.REFPROPdll(fluid,"PH","PRANDTL;KV",baseSI,iMass,iFlag,p_is[throat_index],h_is[throat_index],z); check_err(r)
+    Pr[1] = r.Output[0] # [-]
+    KV[1] = r.Output[1] # [-]
+
+    Re[1] = c_act[throat_index]*L[1]/(KV[1]/10000) # [-], Reynolds number at the throat
 
     #calculate the actual expansion quasi-steady 1D, 1000 steps in pressure
     #nozzle out enthalpy
     h_nozzle_out = h[0] - ((phi_stator**2)*(h[0]-h_is[-1]))# J/kg
 
     #get nozzle out T, rho, a,s, Ma,c
-    r = RP.REFPROPdll(fluid,"HP","T;D;W;S",baseSI,iMass,iFlag,h_nozzle_out,p_outlet,z); check_err(r)
-    T_nozzle_out,rho_nozzle_out,a_nozzle_out,s_nozzle_out = r.Output[0:4] # K, kg/m3, m/s
-    c_nozzle_out = phi_stator*c_is[-1] # m/s
+    r = RP.REFPROPdll(fluid,"HP","T;D;W;S;PRANDTL;KV",baseSI,iMass,iFlag,h_nozzle_out,p_outlet,z); check_err(r)
+    T_nozzle_out,rho_nozzle_out,a_nozzle_out,s_nozzle_out,Pr[2],KV[2] = r.Output[0:6] # K, kg/m3, m/s
+    c_nozzle_out = phi_stator*c_is_it[-1] # m/s
     Ma_nozzle_out = c_nozzle_out/a_nozzle_out # [-]
+    Re[2] = c_nozzle_out*L[2]/(KV[2]/10000) # [-], Reynolds number at the nozzle outlet
 
     #calculate nozzle area, throat, outlet and between
     A_outlet = m_dot/(rho_nozzle_out*c_nozzle_out) # m2
-    A_throat = m_dot/(rho_is[throat_index]*c_is[throat_index]) # m2
+    A_throat = m_dot/(rho_is[throat_index]*c_is_it[throat_index]) # m2
     A_ratio = A_outlet/A_throat # [-]
 
     h_over_D_mid = abs(h_over_D_mid) # [-]
@@ -136,7 +156,8 @@ def meanline_design(D_mid, n_design, alpha_stator, h_over_D_mid, eta_guess, p_in
     no_nozzles = 10 # [-] #CONSTANT!!!!! - to be varied
     b_nozzle_out = b_nozzles_out/no_nozzles # m
     b_nozzle_throat = b_nozzles_throat/no_nozzles # m
-    
+
+    """
     CP.set_config_string(CP.ALTERNATIVE_REFPROP_PATH, os.getenv('RPPREFIX'))
 
     # Define the temperature and entropy ranges for the saturated vapor region
@@ -223,19 +244,19 @@ def meanline_design(D_mid, n_design, alpha_stator, h_over_D_mid, eta_guess, p_in
     plt.plot(s_gamma, isobar_outlet, 'k--',linewidth=0.75)
 
     #add scatter marker to the inlet and outlet of the nozzle
-    plt.scatter(s[0], T[0], color='red', marker='x')
-    plt.scatter(s_nozzle_out, T_nozzle_out, color='red', marker='x')
+   # plt.scatter(s[0], T[0], color='red', marker='x')
+    #plt.scatter(s_nozzle_out, T_nozzle_out, color='red', marker='x')
     #add text to the inlet (1) and outlet (2) of the nozzle
-    plt.text(s[0]-10, T[0], '1', ha='right')
-    plt.text(s_nozzle_out-10, T_nozzle_out, '2', ha='right')
+    #plt.text(s[0]-10, T[0], '1', ha='right')
+    #plt.text(s_nozzle_out-10, T_nozzle_out, '2', ha='right')
     #draw a dashed line between the inlet and outlet of the nozzle
-    plt.plot([s[0], s_nozzle_out], [T[0], T_nozzle_out], 'k--',linewidth=0.5,color='red')
+    #plt.plot([s[0], s_nozzle_out], [T[0], T_nozzle_out], 'k--',linewidth=0.5,color='red')
 
     #plt.title('Colormap of constant Gamma in the T-s diagram')
-    plt.xlabel('Specific entropy (J/(kg.K))')
+    plt.xlabel(r'Specific entropy [J.(kg.K)$^{-1}$]')
     plt.xlim(400, s_max)
     plt.ylim(T_min, T_max)
-    plt.ylabel('Temperature (K)')
+    plt.ylabel(r'Temperature [K]')
     #plot colorbar named Gamma, relates to contourf, goes from 0.3 to 1.0
     cbar = plt.colorbar(contour)
     cbar.set_label('Gamma [-]')
@@ -322,16 +343,15 @@ def meanline_design(D_mid, n_design, alpha_stator, h_over_D_mid, eta_guess, p_in
     plt.plot(v_gamma, p_outlets, 'k--',linewidth=0.75)
 
     #add scatter marker to the inlet and outlet of the nozzle
-    plt.scatter(1/rho[0], p[0], color='red', marker='x')
-    plt.scatter(1/rho_nozzle_out, p_outlet, color='red', marker='x')
-    #add text to the inlet (1) and outlet (2) of the nozzle
-    plt.text(1/rho[0]-0.0001, p[0], '1', ha='right')
-    plt.text(1/rho_nozzle_out-0.0001, p_outlet, '2', ha='right')
+#    plt.scatter(1/rho_nozzle_out, p_outlet, color='red', marker='x')
+    ##add text to the inlet (1) and outlet (2) of the nozzle
+    #plt.text(1/rho[0]-0.0001, p[0], '1', ha='right')
+   # plt.text(1/rho_nozzle_out-0.0001, p_outlet, '2', ha='right')
     #draw a dashed line between the inlet and outlet of the nozzle
-    plt.plot([1/rho[0], 1/rho_nozzle_out], [p[0], p_outlet], 'k--',linewidth=0.5,color='red')
+  #  plt.plot([1/rho[0], 1/rho_nozzle_out], [p[0], p_outlet], 'k--',linewidth=0.5,color='red')
 
     plt.xlabel(r'Specific Volume (m$^{3}$.kg$^{-1}$)')
-    plt.ylabel('Pressure (Pa)')
+    plt.ylabel('Pressure [Pa]')
     plt.xscale('log')  # Logarithmic scale for better visibility
     plt.ylim(P_min, P_max)
     plt.xlim(v_min, v_max)
@@ -339,7 +359,7 @@ def meanline_design(D_mid, n_design, alpha_stator, h_over_D_mid, eta_guess, p_in
     plt.ticklabel_format(style='sci', axis='y', scilimits=(0,0))
     plt.savefig('Gamma_P_v_diagram.png', dpi = 600)
     plt.show()
-    
+    """
 
     #velocity triangles
     c1a = c_nozzle_out*np.sin(np.radians(alpha_stator)) # m/s; axial absolute velocity stator outlet
@@ -348,10 +368,10 @@ def meanline_design(D_mid, n_design, alpha_stator, h_over_D_mid, eta_guess, p_in
     w1a = c1a # m/s; axial relative velocity stator outlet
     w1u = c1u - U # m/s; tangential relative velocity stator outlet
     w1 = np.sqrt(w1a**2+w1u**2) # m/s; relative velocity stator outlet
-    Ma1r = w1a/a_nozzle_out # [-]; relative Mach number stator outlet
+    Ma1r = w1/a_nozzle_out # [-]; relative Mach number stator outlet
 
     beta1 = beta_rotor # deg; rotor inlet flow angle                          
-    beta2 = 180 - beta1 # deg; rotor outlet flow angle (impulse turbine) 
+    beta2 = 180 - beta1 # deg; rotor outlet flow angle (impulse turbine) assumes mirror rotor stage
 
     theta = beta2 - beta1 # deg; rotor total deflection angle
 
@@ -382,15 +402,15 @@ def meanline_design(D_mid, n_design, alpha_stator, h_over_D_mid, eta_guess, p_in
     c2a = w2a # m/s; axial absolute velocity rotor outlet
     c2u = w2u + U # m/s; tangential absolute velocity rotor outlet
     c2 = np.sqrt(c2a**2+c2u**2) # m/s; absolute velocity rotor outlet
-    #print("c2a:", c2a, "c2u:", c2u)
     #if c2 is a complex number, print a warning
     if c2.imag != 0:
         print("Warning: complex number for c2")
     alpha_rotor = np.degrees(np.arctan(float(c2a) / float(c2u))) # deg; rotor outlet absolute angle
     dh_rotor = (w1**2-w2**2)/2 # J/kg; enthalpy drop rotor
     h2 = h_act[-1] + dh_rotor # J/kg; enthalpy rotor outlet
-    r = RP.REFPROPdll(fluid,"HP","T;D;W;S",baseSI,iMass,iFlag,h2,p_outlet,z); check_err(r)
-    T2,rho2,a2,s2 = r.Output[0:4] # K, kg/m3, m/s, J/kgK
+    r = RP.REFPROPdll(fluid,"HP","T;D;W;S;PRANDTL;KV",baseSI,iMass,iFlag,h2,p_outlet,z); check_err(r)
+    T2,rho2,a2,s2,Pr[3],KV[3] = r.Output[0:6] # K, kg/m3, m/s, J/kgK
+    Re[3] = c2*L[3]/(KV[3]/10000) # [-], Reynolds number at the rotor outlet
     Ma2 = c2/a2 # [-]; Mach number rotor outlet
     Ma2r = w2/a2 # [-]; relative Mach number rotor outlet
     h2t = h2 + (c2**2)/2 # J/kg; total enthalpy rotor outlet
@@ -413,13 +433,52 @@ def meanline_design(D_mid, n_design, alpha_stator, h_over_D_mid, eta_guess, p_in
     h_out_eta = h[0] - eta_turb*dh_stage # J/kg; outlet enthalpy with efficiency
     r=RP.REFPROPdll(fluid,"HP","S",baseSI,iMass,iFlag,h_out_eta,p_outlet,z); check_err(r)
     s_out_eta = r.Output[0] # J/kgK; outlet entropy with efficiency
+    DOR = dh_rotor/dh_stage # [-]; degree of reaction
+    #print(f"dh_rotor: {dh_rotor}, dh_stage: {dh_stage}, DOR: {DOR}")
+
+    #diffusor with Cp = 0.3 pressure recovery coefficient
+    #turbine exit kinetic energy no diffusor
+    KE_nd = 0.5*c2**2 # J/kg
+    #diffusor pressure recovery
+    p_diffusor_out = p_outlet + 0.3*(p_outlet_total-p_outlet) # Pa
+    #diffusor exit enthalpy now with pressure recovery
+    r = RP.REFPROPdll(fluid,"PS","T;D;W;H",baseSI,iMass,iFlag,p_diffusor_out,s2 ,z); check_err(r)
+    T_diffuser_out,r_diffuser_out,a_diffuser_out,h_diffuser_out = r.Output[0:4] # K, kg/m3, m/s, J/kgK
+    #diffusor exit velocity
+    c_diffuser_out = np.sqrt(2*(h2t-h_diffuser_out)) # m/s
+    #diffusor exit kinetic energy
+    KE_d = 0.5*c_diffuser_out**2 # J/kg
+    #diffuser power increase
+    P_diff = m_dot*(KE_nd-KE_d) # W
+
+    """ verbosity
+    print("c2a:", c2a, "c2u:", c2u)
+    print(f"density at rotor outlet: {rho2}")
+    print(f"Prandtl number inlet: {Pr[0]}")
+    print(f"Prandtl number stator throat: {Pr[1]}")
+    print(f"Prandtl number stator outlet: {Pr[2]}")
+    print(f"Prandtl number rotor outlet: {Pr[3]}")
+
+    print(f"Kinematic viscosity inlet: {KV[0]}")
+    print(f"Kinematic viscosity stator throat: {KV[1]}")
+    print(f"Kinematic viscosity stator outlet: {KV[2]}")
+    print(f"Kinematic viscosity rotor outlet: {KV[3]}")
+
+    print(f"Reynolds number inlet: {Re[0]}")
+    print(f"Reynolds number stator throat: {Re[1]}")
+    print(f"Reynolds number stator outlet: {Re[2]}")
+    print(f"Reynolds number rotor outlet: {Re[3]}")
+
+    print(f"exit velocity c2: {c2}, exit velocity c_diffuser_out: {c_diffuser_out}")
+    print(f"KE_nd: {KE_nd}, KE_d: {KE_d}, P_diff: {P_diff}")
+    """
 
     #package the results in a dictionary
-    res = {"c1u":c1u,"c1a":c1a,"w1u":w1u,"w1a":w1a,"U":U,"c2u":c2u,"c2a":c2a,"w2u":w2u,"w2a":w2a,"alpha_stator":alpha_stator,
+    res = {"c_is":c_is,"w_is":w1,"c1u":c1u,"c1a":c1a,"w1u":w1u,"w1a":w1a,"U":U,"c2u":c2u,"c2a":c2a,"w2u":w2u,"w2a":w2a,"alpha_stator":alpha_stator,
            "beta2":beta2,"alpha_rotor":alpha_rotor,"s":s,"h":h,"s_nozzle_out":s_nozzle_out,"h_nozzle_out":h_nozzle_out,"s2":s2,
            "h2":h2,"h2t":h2t,"s_out_eta":s_out_eta,"h_out_eta":h_out_eta,"p_inlet":p_inlet,"p_outlet":p_outlet,
-           "p_outlet_total":p_outlet_total,"fluid":fluid,"z":z,"PR_is":PR_is,"Ma_is":Ma_is,"p_is":p_is,"throat_index":throat_index,
-           "PR_act":PR_act,"Ma_act":Ma_act,"eta_turb":eta_turb,"P_turb_aero":P_turb_aero,"P_mech":P_mech,"U_over_c_is":U_over_c_is,"Ma1r":Ma1r,
+           "p_outlet_total":p_outlet_total,"fluid":fluid,"z":z,"throat_index":throat_index,"eta_turb":eta_turb,"P_turb_aero":P_turb_aero,"P_mech":P_mech,"U_over_c_is":U_over_c_is,"Ma1r":Ma1r, "u_over_c":U/c_nozzle_out,
+           "dh_stage":dh_stage,"phi_rotor":phi_rotor,"phi_stator":phi_stator,"P_fric":P_fric,"P_partial_admission":P_partial_admission,
     }
 
     return res
@@ -634,7 +693,7 @@ def sensitivity_analysis_rpm_pool(n_design, D_mid, alpha_stator, h_over_D_mid, e
         eta_turb_range.append(eta_turb_for_p)
         P_turb_range.append(P_turb_for_p)
 
-
+    """
     # Plotting the results
     fig, ax = plt.subplots()
     for i, p_inlet in enumerate(p_inlet_range):
@@ -661,18 +720,31 @@ def sensitivity_analysis_rpm_pool(n_design, D_mid, alpha_stator, h_over_D_mid, e
     max_P_turb_index = [P_turb.index(max_P) for P_turb, max_P in zip(P_turb_range, max_P_turb)]
     max_P_turb_rpm = [n_range[index] for index in max_P_turb_index]
     
-    # Polyfit the max_P_turb_rpm over p_inlet_range/p_outlet
+    # Create a new figure and axes
+    fig, ax = plt.subplots()
+
+    # Plot the maximum rotational speed corresponding to the maximum turbine power
+    ax.plot(p_inlet_range / p_outlet, max_P_turb_rpm, 'bo', label='Maximum Power Points')
+
+    # Perform polynomial fitting
     p = np.polyfit(p_inlet_range / p_outlet, max_P_turb_rpm, 4)
-    
-    # Plot the polyfit into the same graph
-    ax.plot(p_inlet_range / p_outlet, np.polyval(p, p_inlet_range / p_outlet), 'r--')
+
+    # Plot the polynomial fit
+    ax.plot(p_inlet_range / p_outlet, np.polyval(p, p_inlet_range / p_outlet), 'r--', label='Polynomial Fit')
+
+    # Set labels, grid, and legend
+    ax.set(xlabel=r'Pressure ratio $\Pi$ [-]', ylabel='Rotational speed $n$ [rpm]')
+    ax.grid(True, linestyle='--')
+    ax.legend()
+
+    # Save and display the figure
     plt.savefig('sensitivity_analysis_rpm_power_max.png', dpi=600)
     plt.show()
     plt.close()
 
     # Write the polyfit coefficients to the terminal
     print(f"Polyfit coefficients: {p}")
-
+    """
     #create a heatmap of the turbine power over the rotational speed (x) and the pressure ratio (y), use matplotlib
     fig, ax = plt.subplots()
     n_range, p_inlet_range = np.meshgrid(n_range, p_inlet_range)
@@ -683,7 +755,7 @@ def sensitivity_analysis_rpm_pool(n_design, D_mid, alpha_stator, h_over_D_mid, e
     for power in iso_power:
         ax.contour(n_range, p_inlet_range/p_outlet, P_turb_range, levels=[power], colors='black')
     fig.colorbar(c, ax=ax, label=r'Turbine power $P_{mech}$ [W]')
-    ax.set(xlabel=r'Rotational speed $n$ [rpm]', ylabel=r'Pressure ratio $\Pi$ [-]')
+    ax.set(xlabel=r'Rotational speed $n$ [rpm]', ylabel=r'Pressure ratio $\Pi$ [1]')
     plt.savefig('sensitivity_analysis_rpm_power_heatmap.png', dpi=600)
     plt.show()
     plt.close()
@@ -691,10 +763,10 @@ def sensitivity_analysis_rpm_pool(n_design, D_mid, alpha_stator, h_over_D_mid, e
     #create a heatmap of the turbine efficiency over the rotational speed (x) and the pressure ratio (y), use matplotlib, show iso-efficiency lines 0.8,0.775,0.75,0.725,0.7,0.675,0.65,0.625,0.6
     fig, ax = plt.subplots()
     c = ax.pcolormesh(n_range, p_inlet_range/p_outlet, eta_turb_range, cmap='viridis')
-    fig.colorbar(c, ax=ax, label=r'Turbine efficiency $\eta_{{is}_{t-s}}$ [-]')
-    ax.set(xlabel=r'Rotational speed $n$ [rpm]', ylabel=r'Pressure ratio $\Pi$ [-]')
+    fig.colorbar(c, ax=ax, label=r'Turbine efficiency $\eta_{{is}_{t-s}}$ [1]')
+    ax.set(xlabel=r'Rotational speed $n$ [rpm]', ylabel=r'Pressure ratio $\Pi$ [1]')
     #plot iso-efficiency lines
-    iso_efficiency = [0.75,0.725,0.7,0.675,0.65,0.625,0.6]
+    iso_efficiency = [0.75,0.725,0.7,0.675,0.65,0.625,0.6,0.575,0.55]
     for eff in iso_efficiency:
         ax.contour(n_range, p_inlet_range/p_outlet, eta_turb_range, levels=[eff], colors='black')
     plt.savefig('sensitivity_analysis_rpm_efficiency_heatmap.png', dpi=600)
@@ -705,7 +777,7 @@ def sensitivity_analysis_rpm_pool(n_design, D_mid, alpha_stator, h_over_D_mid, e
     fig, ax = plt.subplots()
     c = ax.pcolormesh(n_range, p_inlet_range/p_outlet, P_turb_range/(2*np.pi*n_range/60), cmap='viridis')
     fig.colorbar(c, ax=ax, label=r'Turbine torque $T_{mech}$ [Nm]')
-    ax.set(xlabel=r'Rotational speed $n$ [rpm]', ylabel=r'Pressure ratio $\Pi$ [-]')
+    ax.set(xlabel=r'Rotational speed $n$ [rpm]', ylabel=r'Pressure ratio $\Pi$ [1]')
     #plot iso-torque lines
     iso_torque = [2,3,4,5,6,7,8,9,10,11,12]
     for torque in iso_torque:
@@ -752,7 +824,15 @@ def evaluate(individual):
     return (result["eta_turb"],)
 
 def run_GA(population, toolbox, ngen, stats):
-    result, log = algorithms.eaSimple(population, toolbox, cxpb=0.5, mutpb=0.2, ngen=ngen, stats=stats, verbose=True)
+    result, log = eaSimpleProgress(
+    population, toolbox,
+    cxpb=0.5,
+    mutpb=0.2,
+    ngen=ngen,
+    stats=stats,
+    halloffame=None,
+    verbose=True
+    )
     return result, log
 
 def plot_convergence(log):
@@ -760,104 +840,116 @@ def plot_convergence(log):
     max_fitness = log.select("max")
     avg_fitness = log.select("avg")
 
-    fig, ax1 = plt.subplots()
-    line1 = ax1.plot(gen, max_fitness, "b-", label="Maximum Fitness")
-    ax1.set_xlabel("Generation")
-    ax1.set_ylabel("Fitness", color="b")
-    for tl in ax1.get_yticklabels():
-        tl.set_color("b")
+    fig, ax = plt.subplots()
 
-    ax2 = ax1.twinx()
-    line2 = ax2.plot(gen, avg_fitness, "r-", label="Average Fitness")
-    ax2.set_ylabel("Average Fitness", color="r")
-    for tl in ax2.get_yticklabels():
-        tl.set_color("r")
+    # Plot both lines on the same axes
+    line1 = ax.plot(gen, max_fitness, "b-", label="Maximum Fitness")
+    line2 = ax.plot(gen, avg_fitness, "r-", label="Average Fitness")
+    
+    # Set common labels
+    ax.set_xlabel("Generation")
+    ax.set_ylabel("Fitness")
 
-    lns = line1 + line2
-    labs = [l.get_label() for l in lns]
-    ax1.legend(lns, labs, loc="center right")
+    # Add legend
+    ax.legend(loc="best")
 
     plt.show()
 
-def plot_parameters_evolution(log, param_labels, population):
-    gen = log.select("gen")
-    num_gens = len(gen)
-    fig, axs = plt.subplots(len(param_labels))
+from deap import base, creator, tools, algorithms
+from tqdm import tqdm
 
-    for i, param_label in enumerate(param_labels):
-        # Collect the parameter values over the generations
-        values_over_gens = [[] for _ in range(num_gens)]
-        for g in range(num_gens):
-            # Get individuals from the population of the specific generation
-            for ind in population:
-                values_over_gens[g].append(ind[i])
-        # Calculate average parameter values for each generation
-        avg_values = [np.mean(values) for values in values_over_gens]
-        axs[i].plot(gen, avg_values, label=f'Parameter {param_label}')
-        axs[i].set_xlabel("Generation")
-        axs[i].set_ylabel(f'{param_label}')
-        axs[i].legend()
+def eaSimpleProgress(population, toolbox, cxpb, mutpb, ngen, stats=None, 
+                     halloffame=None, verbose=__debug__):
+    """
+    A variant of the deap.algorithms.eaSimple function that shows
+    a tqdm progress bar for the generations in the terminal.
+    
+    :param population: A list of individuals.
+    :param toolbox: A Toolbox that contains the evolution operators.
+    :param cxpb: The probability of mating two individuals.
+    :param mutpb: The probability of mutating an individual.
+    :param ngen: The number of generations.
+    :param stats: A Statistics object that is updated in place, optional.
+    :param halloffame: A HallOfFame object that will contain the best
+                       individuals, optional.
+    :param verbose: Whether or not to print the statistics.
+    :returns: The final population and a Logbook with the statistics of the
+              evolution.
+    """
 
-    plt.tight_layout()
-    plt.show()
+    logbook = tools.Logbook()
+    logbook.header = ["gen", "nevals"] + (stats.fields if stats else [])
 
-def plot_fitness_landscape():
-    # This requires generating a grid of parameter values and evaluating their fitness
-    # Simplified here for illustration
-    from mpl_toolkits.mplot3d import Axes3D
+    # Evaluate the individuals with an invalid fitness
+    invalid_ind = [ind for ind in population if not ind.fitness.valid]
+    fitnesses = toolbox.map(toolbox.evaluate, invalid_ind)
+    for ind, fit in zip(invalid_ind, fitnesses):
+        ind.fitness.values = fit
 
-    x = np.linspace(0.12, 0.15, 100)
-    y = np.linspace(15000, 20000, 100)
-    X, Y = np.meshgrid(x, y)
-    Z = np.sin(np.sqrt(X**2 + Y**2))
+    if halloffame is not None:
+        halloffame.update(population)
 
-    fig = plt.figure()
-    ax = fig.add_subplot(111, projection='3d')
-    ax.plot_surface(X, Y, Z, cmap='viridis')
+    record = stats.compile(population) if stats else {}
+    logbook.record(gen=0, nevals=len(invalid_ind), **record)
+    if verbose:
+        print(logbook.stream)
 
-    ax.set_xlabel('D_mid')
-    ax.set_ylabel('n_design')
-    ax.set_zlabel('Fitness')
-    plt.show()
+    # Initialize tqdm progress bar
+    pbar = tqdm(total=ngen, desc="Generations", ncols=80)
 
-def plot_population_distribution(population):
-    D_mid = [ind[0] for ind in population]
-    n_design = [ind[1] for ind in population]
-    alpha_stator = [ind[2] for ind in population]
-    h_over_D_mid = [ind[3] for ind in population]
+    # Begin the generational process
+    for gen in range(1, ngen + 1):
+        # Select the next generation individuals
+        offspring = toolbox.select(population, len(population))
+        # Vary the pool of individuals
+        offspring = algorithms.varAnd(offspring, toolbox, cxpb, mutpb)
 
-    fig, axs = plt.subplots(2, 2)
-    axs[0, 0].hist(D_mid, bins=20)
-    axs[0, 0].set_title('D_mid')
-    axs[0, 1].hist(n_design, bins=20)
-    axs[0, 1].set_title('n_design')
-    axs[1, 0].hist(alpha_stator, bins=20)
-    axs[1, 0].set_title('alpha_stator')
-    axs[1, 1].hist(h_over_D_mid, bins=20)
-    axs[1, 1].set_title('h_over_D_mid')
-    fig.tight_layout()
-    plt.show()
+        # Evaluate the individuals with an invalid fitness
+        invalid_ind = [ind for ind in offspring if not ind.fitness.valid]
+        fitnesses = toolbox.map(toolbox.evaluate, invalid_ind)
+        for ind, fit in zip(invalid_ind, fitnesses):
+            ind.fitness.values = fit
+
+        # Update the hall of fame with the generated individuals
+        if halloffame is not None:
+            halloffame.update(offspring)
+
+        # Replace the current population by the offspring
+        population[:] = offspring
+
+        # Append the current generation statistics to the logbook
+        record = stats.compile(population) if stats else {}
+        logbook.record(gen=gen, nevals=len(invalid_ind), **record)
+        if verbose:
+            print(logbook.stream)
+
+        # Update tqdm progress bar
+        pbar.update(1)
+
+    pbar.close()
+
+    return population, logbook
 
 if __name__=='__main__':
     #run 1DTDT
     tic = timeit.default_timer()
 
     #senstivity analyses
-    #legacy_sensitivity_analysis_rpm(n_design,D_mid,alpha_stator,h_over_D_mid,eta_guess,p_inlet,T_inlet)
+
     #sensitivity_analysis_rpm_pool(n_design,D_mid,alpha_stator,h_over_D_mid,eta_guess,p_inlet,T_inlet)
     #sensitivity_analysis_alpha_stator(n_design,D_mid,alpha_stator,h_over_D_mid,eta_guess)
     #sensitivity_analysis_D_mid(n_design,D_mid,alpha_stator,h_over_D_mid,eta_guess)
-     
+    
+    #run one
     res=meanline_design(D_mid,n_design,alpha_stator,h_over_D_mid,eta_guess,p_inlet,T_inlet,beta_rotor, m_dot)
     print(res)
 
     #uncomment as you wish to draw the plots
+
     #draw_nozzle_expansion(res["PR_is"],res["Ma_is"],res["p_is"],res["throat_index"],res["PR_act"],res["Ma_act"])
     #draw_expansion_line(res["s"],res["h"],res["s_nozzle_out"],res["h_nozzle_out"],res["s2"],res["h2"],res["h2t"],res["s_out_eta"],res["h_out_eta"],res["p_inlet"],res["p_outlet"],res["p_outlet_total"],res["fluid"],res["z"])
-    #draw_velocity_triangles(res["c1u"],res["c1a"],res["w1u"],res["w1a"],res["U"],res["c2u"],res["c2a"],res["w2u"],res["w2a"],res["alpha_stator"],res["beta2"],res["alpha_rotor"])
-    #save the variables shown in the velocity triangles into a dictionary
-    #velocity_triangles = {"c1u":res["c1u"],"c1a":res["c1a"],"w1u":res["w1u"],"w1a":res["w1a"],"U":res["U"],"c2u":res["c2u"],"c2a":res["c2a"],"w2u":res["w2u"],"w2a":res["w2a"],"alpha_stator":res["alpha_stator"],"beta2":res["beta2"],"alpha_rotor":res["alpha_rotor"]}
-    
+    draw_velocity_triangles(res["c1u"],res["c1a"],res["w1u"],res["w1a"],res["U"],res["c2u"],res["c2a"],res["w2u"],res["w2a"],res["alpha_stator"],res["beta2"],res["alpha_rotor"])
+    """
     #Genetic Algorithm 
     import multiprocessing
     pool = multiprocessing.Pool(multiprocessing.cpu_count()-2)
@@ -920,8 +1012,6 @@ if __name__=='__main__':
     pool.join()
 
     plot_convergence(log) # Plot the convergence of the GA
-    # plot the evolution of different parameters over generations
-    #plot_parameters_evolution(log, param_labels,population)
-    
+    """
     toc = timeit.default_timer()
     print(f"Elapsed time: {toc-tic} s")
